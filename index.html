@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>骨料设备台账查询工具 - 修正版</title>
+    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+    <style>
+        :root { --primary-color: #ffc107; }
+        body { font-family: "Microsoft YaHei", sans-serif; background: #f0f2f5; margin: 0; padding: 15px; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+        .container { background: white; padding: 15px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+        .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 15px; background: #fcfcfc; padding: 10px; border: 1px solid #eee; border-radius: 8px; position: relative; }
+        .search-wrapper { flex: 1; position: relative; }
+        .search-input { width: 100%; padding: 10px; border: 2px solid #ddd; border-radius: 4px; outline: none; box-sizing: border-box; }
+        button { padding: 8px 18px; border: none; border-radius: 4px; cursor: pointer; font-weight: bold; font-size: 13px; transition: 0.2s; }
+        .btn-update { background: #007bff; color: white; }
+        .btn-refresh { background: #6c757d; color: white; }
+        .table-wrapper { flex: 1; overflow: auto; border: 1px solid #ddd; position: relative; background: #fff; }
+        table { border-collapse: collapse; table-layout: auto; width: 100%; background: white; }
+        thead th { position: sticky; top: 0; background: var(--primary-color) !important; z-index: 20; border: 1px solid #ccc; padding: 12px 8px; font-size: 14px; user-select: none; cursor: pointer; }
+        td, th { border: 1px solid #ccc; position: relative; text-align: center; font-size: 13px; word-break: break-all; padding: 8px; }
+        .resizer-r { position: absolute; right: 0; top: 0; width: 5px; height: 100%; cursor: col-resize; z-index: 10; }
+        .resizer-b { position: absolute; left: 0; bottom: 0; width: 100%; height: 5px; cursor: row-resize; z-index: 10; }
+        tr:nth-child(even) { background-color: #fafafa; }
+        tr:hover { background-color: #fff9e6; }
+        #filterMenu { display: none; position: fixed; background: white; border: 1px solid #ccc; box-shadow: 0 4px 15px rgba(0,0,0,0.2); z-index: 1000; padding: 0; max-height: 450px; width: 220px; border-radius: 4px; overflow: hidden; flex-direction: column; }
+        .filter-search-box { padding: 10px; background: #f8f9fa; border-bottom: 1px solid #eee; }
+        .filter-search-box input { width: 100%; padding: 5px; border: 1px solid #ddd; border-radius: 3px; outline: none; box-sizing: border-box; }
+        .filter-ops { padding: 5px 10px; display: flex; gap: 10px; border-bottom: 1px solid #eee; font-size: 12px; }
+        .filter-ops a { color: #007bff; text-decoration: none; cursor: pointer; }
+        .filter-list { overflow-y: auto; max-height: 300px; padding: 5px 10px; }
+        .filter-item { display: block; padding: 4px 0; cursor: pointer; font-size: 13px; }
+        #pwdModal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 2000; justify-content: center; align-items: center; }
+        .pwd-box { background: white; padding: 20px; border-radius: 8px; text-align: center; box-shadow: 0 4px 15px rgba(0,0,0,0.3); }
+        #pwdInput { display: block; margin: 15px auto; padding: 8px; border: 1px solid #ddd; width: 180px; text-align: center; }
+    </style>
+</head>
+<body>
+
+<div id="pwdModal">
+    <div class="pwd-box">
+        <b>管理员验证</b>
+        <input type="password" id="pwdInput" placeholder="请输入密码">
+        <button id="confirmBtn" style="background:#007bff; color:white;">确认</button>
+        <button onclick="closeModal()" style="background:#ccc; margin-left:5px;">取消</button>
+    </div>
+</div>
+
+<div id="filterMenu"></div>
+
+<div class="container">
+    <h2 style="margin:0 0 15px 0; border-left:5px solid var(--primary-color); padding-left:12px; font-size:22px;">骨料设备台账查询工具</h2>
+    <div class="toolbar">
+        <button class="btn-update" onclick="openPwdModal('update')">更新</button>
+        <button class="btn-refresh" onclick="location.reload()">刷新重置</button>
+        <div class="search-wrapper">
+            <input type="text" id="searchInput" class="search-input" placeholder="输入关键词（空格隔开）全局搜索...比如：西南 筛 功率" autocomplete="off">
+        </div>
+        <button style="background:#28a745; color:white;" id="exportBtn">导出结果</button>
+        <button style="background:#dc3545; color:white;" onclick="openPwdModal('clear')">清空台账</button>
+        <input type="file" id="fileInput" style="display:none;" accept=".xlsx, .xls">
+    </div>
+    <div class="table-wrapper"><div id="tableContainer"><div style="padding:100px; text-align:center; color:#ccc;">等待上传数据...</div></div></div>
+</div>
+
+<script>
+    // 2 的标准值
+    const SAFE_HASH = "1322cccdbc5c56294cd17b34846dfc2331311bba5293106846f5c077cfc06c42"; 
+    let fullData = [], headers = [], activeFilters = {}, currentTask = "";
+
+    window.onload = () => {
+        const saved = localStorage.getItem('aggregate_db_gh');
+        if (saved) { fullData = JSON.parse(saved); headers = Object.keys(fullData[0]); renderTable(fullData); }
+    };
+
+    // 绑定确认按钮点击事件
+    document.getElementById('confirmBtn').onclick = confirmPwd;
+    document.getElementById('pwdInput').onkeydown = (e) => { if(e.key === 'Enter') confirmPwd(); };
+
+    async function confirmPwd() {
+        const input = document.getElementById('pwdInput').value.trim(); // .trim() 自动去掉前后空格
+        if (!input) return;
+
+        // 原生计算哈希
+        const msgUint8 = new TextEncoder().encode(input);                           
+        const hashBuffer = await crypto.subtle.digest('SHA-256', msgUint8);           
+        const hashArray = Array.from(new Uint8Array(hashBuffer));                     
+        const inputHash = hashArray.map(b => b.toString(16).padStart(2, '0')).join(''); 
+
+        // 调试用：如果还是错，请按 F12 在 Console 查看这行输出的值
+        console.log("Input Hash:", inputHash);
+
+        if (inputHash === SAFE_HASH) {
+            closeModal();
+            if (currentTask === 'update') document.getElementById('fileInput').click();
+            else if (currentTask === 'clear') { localStorage.removeItem('aggregate_db_gh'); location.reload(); }
+        } else {
+            alert("密码错误，验证失败！");
+        }
+    }
+
+    function openPwdModal(t) { currentTask = t; document.getElementById('pwdModal').style.display='flex'; document.getElementById('pwdInput').value=''; document.getElementById('pwdInput').focus(); }
+    function closeModal() { document.getElementById('pwdModal').style.display='none'; }
+
+    // --- 以下逻辑保持不变 ---
+    function renderTable(data) {
+        const container = document.getElementById('tableContainer');
+        if (!data.length) return container.innerHTML = '<div style="padding:100px; text-align:center;">无结果</div>';
+        let html = '<table><thead><tr>';
+        headers.forEach(h => html += `<th onclick="showFilterMenu('${h}', event)">${h}<div class="resizer-r"></div></th>`);
+        html += '</tr></thead><tbody>';
+        data.forEach(r => {
+            html += '<tr>';
+            headers.forEach(h => html += `<td>${r[h] || ''}<div class="resizer-r"></div><div class="resizer-b"></div></td>`);
+            html += '</tr>';
+        });
+        container.innerHTML = html + '</tbody></table>';
+        initResizers();
+    }
+
+    function initResizers() {
+        document.querySelectorAll('.resizer-r').forEach(r => {
+            r.onmousedown = e => {
+                e.stopPropagation();
+                const idx = e.target.closest('th, td').cellIndex;
+                const startX = e.clientX, startW = e.target.closest('th, td').offsetWidth;
+                document.querySelector('table').style.tableLayout = 'fixed';
+                document.onmousemove = ev => {
+                    const newW = startW + (ev.clientX - startX);
+                    document.querySelectorAll(`tr th:nth-child(${idx+1}), tr td:nth-child(${idx+1})`).forEach(c => c.style.width = Math.max(newW, 40) + 'px');
+                };
+                document.onmouseup = () => document.onmousemove = document.onmouseup = null;
+            };
+        });
+        document.querySelectorAll('.resizer-b').forEach(r => {
+            r.onmousedown = e => {
+                e.stopPropagation();
+                const tr = e.target.closest('tr');
+                const startY = e.clientY, startH = tr.offsetHeight;
+                document.onmousemove = ev => tr.style.height = Math.max(startH + (ev.clientY - startY), 25) + 'px';
+                document.onmouseup = () => document.onmousemove = document.onmouseup = null;
+            };
+        });
+    }
+
+    document.getElementById('searchInput').oninput = function() {
+        const kws = this.value.trim().toLowerCase().split(/\s+/);
+        const filtered = fullData.filter(row => {
+            const rowText = Object.values(row).join(' ').toLowerCase();
+            return kws.every(kw => rowText.includes(kw)) && Object.keys(activeFilters).every(key => activeFilters[key].includes(String(row[key] || "(空白)")));
+        });
+        renderTable(filtered);
+    };
+
+    function showFilterMenu(header, event) {
+        event.stopPropagation();
+        const menu = document.getElementById('filterMenu');
+        const uniqueValues = [...new Set(fullData.map(row => String(row[header] || "(空白)"))).values()].sort();
+        menu.innerHTML = `<div class="filter-search-box"><input type="text" placeholder="搜索..." oninput="const v=this.value.toLowerCase(); document.querySelectorAll('#optList .filter-item').forEach(i=>i.style.display=i.innerText.toLowerCase().includes(v)?'block':'none')"></div><div class="filter-ops"><a onclick="toggleAll('${header}',true)">全选</a><a onclick="toggleAll('${header}',false)">清空</a></div><div class="filter-list" id="optList">${uniqueValues.map(v=>`<label class="filter-item"><input type="checkbox" ${activeFilters[header]&&activeFilters[header].includes(v)?'checked':''} onchange="updateF('${header}','${v}',this)">${v}</label>`).join('')}</div>`;
+        menu.style.display = 'flex';
+        const rect = event.currentTarget.getBoundingClientRect();
+        menu.style.left = Math.min(rect.left, window.innerWidth - 240) + 'px';
+        menu.style.top = (rect.bottom + window.scrollY) + 'px';
+        document.onclick = () => menu.style.display = 'none';
+        menu.onclick = (e) => e.stopPropagation();
+    }
+
+    function updateF(h, v, cb) {
+        if(!activeFilters[h]) activeFilters[h] = [];
+        if(cb.checked) activeFilters[h].push(v); else activeFilters[h] = activeFilters[h].filter(i=>i!==v);
+        if(!activeFilters[h].length) delete activeFilters[h];
+        document.getElementById('searchInput').oninput();
+    }
+
+    function toggleAll(h, isAll) {
+        const inputs = document.querySelectorAll('#optList input');
+        inputs.forEach(i => { i.checked = isAll; updateF(h, i.parentElement.innerText, i); });
+    }
+
+    document.getElementById('fileInput').onchange = function(e) {
+        const reader = new FileReader();
+        reader.onload = ev => {
+            const wb = XLSX.read(ev.target.result, {type: 'array'});
+            const json = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
+            fullData = json.map((r, i) => ({ "序号": i+1, ...r }));
+            headers = Object.keys(fullData[0]);
+            localStorage.setItem('aggregate_db_gh', JSON.stringify(fullData));
+            renderTable(fullData);
+        };
+        reader.readAsArrayBuffer(this.files[0]);
+    };
+
+    document.getElementById('exportBtn').onclick = () => {
+        const ws = XLSX.utils.json_to_sheet(fullData);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, "台账");
+        XLSX.writeFile(wb, "骨料台账导出.xlsx");
+    };
+</script>
+</body>
+</html>
